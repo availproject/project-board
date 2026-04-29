@@ -88,6 +88,12 @@ func newEpicCmd() *cobra.Command {
 				return fmt.Errorf("resolving repo: %w", err)
 			}
 
+			if body == "" {
+				if tmpl, _, _ := db.GetMeta("template_epic"); tmpl != "" {
+					body = tmpl
+				}
+			}
+
 			fmt.Printf("Creating epic %q...\n", title)
 			issueNodeID, issueNum, issueURL, err := client.CreateIssue(repoID, title, body)
 			if err != nil {
@@ -200,6 +206,12 @@ func newSliceCmd() *cobra.Command {
 			repoID, err := client.ResolveRepoNodeID(repoOwner, repoName)
 			if err != nil {
 				return fmt.Errorf("resolving repo: %w", err)
+			}
+
+			if body == "" {
+				if tmpl, _, _ := db.GetMeta("template_slice"); tmpl != "" {
+					body = tmpl
+				}
 			}
 
 			fmt.Printf("Creating slice %q...\n", title)

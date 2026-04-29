@@ -138,7 +138,43 @@ func runSync(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Step 3: Fetch items.
+	// Step 3: Fetch issue templates.
+	if cfg.TemplateRepo != "" {
+		parts := strings.SplitN(cfg.TemplateRepo, "/", 2)
+		if len(parts) == 2 {
+			fmt.Printf("Fetching issue templates from %s...\n", cfg.TemplateRepo)
+			templates, err := client.FetchIssueTemplates(parts[0], parts[1])
+			if err != nil {
+				fmt.Printf("  Warning: could not fetch templates: %v\n", err)
+			} else {
+				stored := 0
+				for filename, raw := range templates {
+					name, body, err := gh.ParseIssueFormTemplate(raw)
+					if err != nil {
+						continue
+					}
+					// Match template to kind by name or filename.
+					lower := strings.ToLower(name + " " + filename)
+					var key string
+					switch {
+					case strings.Contains(lower, "epic"):
+						key = "template_epic"
+					case strings.Contains(lower, "slice") || strings.Contains(lower, "sprint"):
+						key = "template_slice"
+					}
+					if key != "" {
+						if err := db.SetMeta(key, body); err != nil {
+							return fmt.Errorf("storing template %q: %w", name, err)
+						}
+						stored++
+					}
+				}
+				fmt.Printf("  %d template(s) stored.\n", stored)
+			}
+		}
+	}
+
+	// Step 4: Fetch items.
 	fmt.Print("Fetching items...")
 	syncedAt := time.Now().UTC().Format(time.RFC3339)
 

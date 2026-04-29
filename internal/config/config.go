@@ -10,12 +10,13 @@ import (
 
 // Config holds all configuration loaded from config.yaml.
 type Config struct {
-	GitHubToken string `yaml:"github_token"`
-	ProjectURL  string `yaml:"project_url"`
-	DefaultTeam string `yaml:"default_team"`
-	DefaultRepo string `yaml:"default_repo"`
-	TeamField   string `yaml:"team_field"`
-	SprintField string `yaml:"sprint_field"`
+	GitHubToken  string `yaml:"github_token"`
+	ProjectURL   string `yaml:"project_url"`
+	DefaultTeam  string `yaml:"default_team"`
+	DefaultRepo  string `yaml:"default_repo"`
+	TemplateRepo string `yaml:"template_repo"` // repo to fetch issue templates from; defaults to default_repo
+	TeamField    string `yaml:"team_field"`
+	SprintField  string `yaml:"sprint_field"`
 }
 
 // ConfigDir returns the path to ~/.config/project-board/.
@@ -71,6 +72,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.SprintField == "" {
 		cfg.SprintField = "Sprint"
+	}
+	if cfg.TemplateRepo == "" {
+		cfg.TemplateRepo = cfg.DefaultRepo
 	}
 
 	return &cfg, nil

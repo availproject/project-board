@@ -746,6 +746,60 @@ func (c *Client) ResolveRepoNodeID(owner, name string) (string, error) {
 	return resp.Data.Repository.ID, nil
 }
 
+// FetchIssueTemplates fetches all .yml files from .github/ISSUE_TEMPLATE/ in
+// the given repo and returns them keyed by filename (without extension).
+func (c *Client) FetchIssueTemplates(owner, repo string) (map[string][]byte, error) {
+	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/contents/.github/ISSUE_TEMPLATE", owner, repo)
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("listing templates: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("listing templates: HTTP %d", resp.StatusCode)
+	}
+
+	var entries []struct {
+		Name        string `json:"name"`
+		DownloadURL string `json:"download_url"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+		return nil, fmt.Errorf("decoding template list: %w", err)
+	}
+
+	result := make(map[string][]byte)
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name, ".yml") && !strings.HasSuffix(e.Name, ".yaml") {
+			continue
+		}
+		fileReq, err := http.NewRequest("GET", e.DownloadURL, nil)
+		if err != nil {
+			continue
+		}
+		fileReq.Header.Set("Authorization", "bearer "+c.token)
+		fileResp, err := c.httpClient.Do(fileReq)
+		if err != nil || fileResp.StatusCode != http.StatusOK {
+			fileResp.Body.Close()
+			continue
+		}
+		raw, _ := io.ReadAll(fileResp.Body)
+		fileResp.Body.Close()
+		name := strings.TrimSuffix(strings.TrimSuffix(e.Name, ".yaml"), ".yml")
+		result[name] = raw
+	}
+	return result, nil
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
