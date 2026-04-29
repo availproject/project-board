@@ -746,6 +746,54 @@ func (c *Client) ResolveRepoNodeID(owner, name string) (string, error) {
 	return resp.Data.Repository.ID, nil
 }
 
+// GetIssueIntID returns the integer database ID for an issue (needed for the sub-issues REST API).
+func (c *Client) GetIssueIntID(owner, repo string, number int) (int64, error) {
+	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/issues/%d", owner, repo, number)
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	var issue struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&issue); err != nil {
+		return 0, err
+	}
+	return issue.ID, nil
+}
+
+// AddSubIssue adds a sub-issue to an epic using the GitHub sub-issues REST API.
+// subIssueIntID is the integer database ID of the slice issue.
+func (c *Client) AddSubIssue(owner, repo string, epicNumber int, subIssueIntID int64) error {
+	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/issues/%d/sub_issues", owner, repo, epicNumber)
+	body, _ := json.Marshal(map[string]int64{"sub_issue_id": subIssueIntID})
+	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("add sub-issue: HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	return nil
+}
+
 // FetchIssueTemplates fetches all .yml files from .github/ISSUE_TEMPLATE/ in
 // the given repo and returns them keyed by filename (without extension).
 func (c *Client) FetchIssueTemplates(owner, repo string) (map[string][]byte, error) {

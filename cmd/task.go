@@ -21,6 +21,7 @@ var (
 	flagReopen        bool
 	flagSetOutcome    string
 	flagSetEpicStatus string
+	flagSetEpic       int
 )
 
 var showCmd = &cobra.Command{
@@ -50,6 +51,7 @@ func init() {
 	showCmd.Flags().BoolVar(&flagReopen, "reopen", false, "Reopen the issue")
 	showCmd.Flags().StringVar(&flagSetOutcome, "set-outcome", "", "Update the outcome field (slices)")
 	showCmd.Flags().StringVar(&flagSetEpicStatus, "set-epic-status", "", "Update the epic status (epics)")
+	showCmd.Flags().IntVar(&flagSetEpic, "set-epic", 0, "Set parent epic by issue number (slices only)")
 	rootCmd.AddCommand(showCmd)
 }
 
@@ -78,7 +80,7 @@ func runShow(cmd *cobra.Command, args []string) error {
 	}
 
 	isMutation := flagSetTitle != "" || flagSetStatus != "" || flagSetSprint != "" ||
-		flagSetBody != "" || flagClose || flagReopen || flagSetOutcome != "" || flagSetEpicStatus != ""
+		flagSetBody != "" || flagClose || flagReopen || flagSetOutcome != "" || flagSetEpicStatus != "" || flagSetEpic > 0
 
 	if isMutation {
 		return runShowMutation(cfg, db, issueNum)
@@ -105,10 +107,17 @@ func runTaskDisplay(db *cache.DB, issueNum int) error {
 		}
 	}
 
-	display.PrintTask(*it, sprint)
+	parentEpicNum := 0
+	if it.ParentIssueNodeID != "" {
+		parent, _ := db.ItemByIssueNodeID(it.ParentIssueNodeID)
+		if parent != nil {
+			parentEpicNum = parent.IssueNumber
+		}
+	}
+	display.PrintTask(*it, sprint, parentEpicNum)
 
 	if it.Kind == "Epic" {
-		slices, err := db.SlicesByParent(it.IssueNumber)
+		slices, err := db.SlicesByParent(it.IssueNodeID)
 		if err != nil {
 			return fmt.Errorf("querying slices: %w", err)
 		}
@@ -302,6 +311,43 @@ func runShowMutation(cfg *config.Config, db *cache.DB, issueNum int) error {
 				return err
 			}
 			fmt.Println("Issue reopened.")
+		}
+	}
+
+	if flagSetEpic > 0 {
+		if it.Kind == "Epic" {
+			fmt.Println("Warning: cannot set parent epic on an epic; skipping.")
+		} else {
+			// Look up the epic to get its issue node ID for the cache.
+			epic, err := db.ItemByNumber(flagSetEpic)
+			if err != nil {
+				return fmt.Errorf("looking up epic #%d: %w", flagSetEpic, err)
+			}
+			if epic == nil {
+				return fmt.Errorf("epic #%d not found in cache; run 'project-board sync'", flagSetEpic)
+			}
+
+			// Parse owner/repo from the slice's issue URL (https://github.com/owner/repo/issues/N).
+			urlParts := strings.Split(strings.TrimPrefix(it.IssueURL, "https://github.com/"), "/")
+			if len(urlParts) < 4 {
+				return fmt.Errorf("cannot parse repo from issue URL %q", it.IssueURL)
+			}
+			owner, repo := urlParts[0], urlParts[1]
+
+			fmt.Printf("Fetching integer ID for issue #%d...\n", it.IssueNumber)
+			sliceIntID, err := client.GetIssueIntID(owner, repo, it.IssueNumber)
+			if err != nil {
+				return fmt.Errorf("fetching issue ID: %w", err)
+			}
+
+			fmt.Printf("Setting parent epic to #%d...\n", flagSetEpic)
+			if err := client.AddSubIssue(owner, repo, flagSetEpic, sliceIntID); err != nil {
+				return fmt.Errorf("setting parent epic: %w", err)
+			}
+			if err := db.UpdateItemParent(it.ItemNodeID, epic.IssueNodeID); err != nil {
+				return err
+			}
+			fmt.Printf("Parent epic set to #%d.\n", flagSetEpic)
 		}
 	}
 

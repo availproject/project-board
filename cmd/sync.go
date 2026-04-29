@@ -257,7 +257,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 			Kind:              kind,
 			EpicStatus:        epicStatus,
 			Outcome:           outcome,
-			ParentIssueNumber: item.Content.ParentNumber,
+			ParentIssueNodeID: item.Content.ParentID,
 		}); err != nil {
 			return fmt.Errorf("upserting item #%d: %w", item.Content.Number, err)
 		}

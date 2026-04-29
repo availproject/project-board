@@ -69,7 +69,8 @@ func PrintList(items []cache.Item, sprint *cache.Sprint) {
 }
 
 // PrintTask renders full detail for a single task.
-func PrintTask(it cache.Item, sprint *cache.Sprint) {
+// parentEpicNum is the parent epic's issue number (0 if none).
+func PrintTask(it cache.Item, sprint *cache.Sprint, parentEpicNum int) {
 	fmt.Printf("#%d  %s\n", it.IssueNumber, it.Title)
 	fmt.Println(strings.Repeat("─", 44))
 
@@ -77,8 +78,8 @@ func PrintTask(it cache.Item, sprint *cache.Sprint) {
 	printField("Status", it.Status)
 	printField("EpicStatus", it.EpicStatus)
 	printField("Outcome", it.Outcome)
-	if it.ParentIssueNumber > 0 {
-		printField("Epic", fmt.Sprintf("#%d", it.ParentIssueNumber))
+	if parentEpicNum > 0 {
+		printField("Epic", fmt.Sprintf("#%d", parentEpicNum))
 	}
 	if sprint != nil {
 		printField("Sprint", fmt.Sprintf("%s  (%s)", sprint.Title, cache.SprintDateRange(sprint)))
