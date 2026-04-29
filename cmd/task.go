@@ -13,43 +13,47 @@ import (
 )
 
 var (
-	flagSetTitle  string
-	flagSetStatus string
-	flagSetSprint string
-	flagSetBody   string
-	flagClose     bool
-	flagReopen    bool
+	flagSetTitle      string
+	flagSetStatus     string
+	flagSetSprint     string
+	flagSetBody       string
+	flagClose         bool
+	flagReopen        bool
+	flagSetOutcome    string
+	flagSetEpicStatus string
 )
 
-var taskCmd = &cobra.Command{
-	Use:   "task <issue-number>",
-	Short: "Show or update a task by issue number",
-	Long: `Show full details for a task, or update its fields.
+var showCmd = &cobra.Command{
+	Use:     "show <issue-number>",
+	Short:   "Show or update an epic or slice",
+	GroupID: "work",
+	Long: `Show full details for an epic or slice, or update its fields.
 
 Examples:
-  project-board task 42
-  project-board task 42 --set-title "New title"
-  project-board task 42 --set-status "In Progress"
-  project-board task 42 --set-sprint next
-  project-board task 42 --set-sprint current+2
-  project-board task 42 --set-body "New description"
-  project-board task 42 --close
-  project-board task 42 --reopen`,
+  project-board show 42
+  project-board show 42 --set-title "New title"
+  project-board show 42 --set-status "In Progress"
+  project-board show 42 --set-sprint next
+  project-board show 42 --set-outcome "Done"
+  project-board show 42 --set-epic-status "Shipped"
+  project-board show 42 --close`,
 	Args: cobra.ExactArgs(1),
-	RunE: runTask,
+	RunE: runShow,
 }
 
 func init() {
-	taskCmd.Flags().StringVar(&flagSetTitle, "set-title", "", "Update the issue title")
-	taskCmd.Flags().StringVar(&flagSetStatus, "set-status", "", "Update the status field")
-	taskCmd.Flags().StringVar(&flagSetSprint, "set-sprint", "", "Update the sprint (current, next, previous, current+N)")
-	taskCmd.Flags().StringVar(&flagSetBody, "set-body", "", "Update the issue body")
-	taskCmd.Flags().BoolVar(&flagClose, "close", false, "Close the issue")
-	taskCmd.Flags().BoolVar(&flagReopen, "reopen", false, "Reopen the issue")
-	rootCmd.AddCommand(taskCmd)
+	showCmd.Flags().StringVar(&flagSetTitle, "set-title", "", "Update the issue title")
+	showCmd.Flags().StringVar(&flagSetStatus, "set-status", "", "Update the status field")
+	showCmd.Flags().StringVar(&flagSetSprint, "set-sprint", "", "Update the sprint (current, next, previous, current+N)")
+	showCmd.Flags().StringVar(&flagSetBody, "set-body", "", "Update the issue body")
+	showCmd.Flags().BoolVar(&flagClose, "close", false, "Close the issue")
+	showCmd.Flags().BoolVar(&flagReopen, "reopen", false, "Reopen the issue")
+	showCmd.Flags().StringVar(&flagSetOutcome, "set-outcome", "", "Update the outcome field (slices)")
+	showCmd.Flags().StringVar(&flagSetEpicStatus, "set-epic-status", "", "Update the epic status (epics)")
+	rootCmd.AddCommand(showCmd)
 }
 
-func runTask(cmd *cobra.Command, args []string) error {
+func runShow(cmd *cobra.Command, args []string) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -68,21 +72,18 @@ func runTask(cmd *cobra.Command, args []string) error {
 	}
 	defer db.Close()
 
-	// Parse issue number.
 	var issueNum int
 	if _, err := fmt.Sscanf(args[0], "%d", &issueNum); err != nil {
 		return fmt.Errorf("invalid issue number: %q", args[0])
 	}
 
-	// Check for any mutation flags.
 	isMutation := flagSetTitle != "" || flagSetStatus != "" || flagSetSprint != "" ||
-		flagSetBody != "" || flagClose || flagReopen
+		flagSetBody != "" || flagClose || flagReopen || flagSetOutcome != "" || flagSetEpicStatus != ""
 
 	if isMutation {
-		return runTaskMutation(cfg, db, issueNum)
+		return runShowMutation(cfg, db, issueNum)
 	}
 
-	// Read-only display.
 	display.WarnIfStale(db)
 	return runTaskDisplay(db, issueNum)
 }
@@ -105,10 +106,20 @@ func runTaskDisplay(db *cache.DB, issueNum int) error {
 	}
 
 	display.PrintTask(*it, sprint)
+
+	if it.Kind == "Epic" {
+		slices, err := db.SlicesByParent(it.IssueNumber)
+		if err != nil {
+			return fmt.Errorf("querying slices: %w", err)
+		}
+		fmt.Println()
+		display.PrintList(slices, nil)
+	}
+
 	return nil
 }
 
-func runTaskMutation(cfg *config.Config, db *cache.DB, issueNum int) error {
+func runShowMutation(cfg *config.Config, db *cache.DB, issueNum int) error {
 	it, err := db.ItemByNumber(issueNum)
 	if err != nil {
 		return fmt.Errorf("looking up item: %w", err)
@@ -152,7 +163,6 @@ func runTaskMutation(cfg *config.Config, db *cache.DB, issueNum int) error {
 		if err != nil || statusField == nil {
 			return fmt.Errorf("status field not found in cache; run 'project-board sync'")
 		}
-		// Find the option ID for the desired status name.
 		optionID := ""
 		for _, opt := range statusField.Options {
 			if strings.EqualFold(opt.Name, flagSetStatus) {
@@ -177,33 +187,92 @@ func runTaskMutation(cfg *config.Config, db *cache.DB, issueNum int) error {
 	}
 
 	if flagSetSprint != "" {
-		fmt.Printf("Updating sprint to %q...\n", flagSetSprint)
-		offset, err := cache.ParseSprintArg(flagSetSprint)
-		if err != nil {
-			return err
+		if it.Kind == "Epic" {
+			fmt.Println("Warning: epics don't have sprints; skipping --set-sprint.")
+		} else {
+			fmt.Printf("Updating sprint to %q...\n", flagSetSprint)
+			offset, err := cache.ParseSprintArg(flagSetSprint)
+			if err != nil {
+				return err
+			}
+			sprint, err := db.ResolveSprintByOffset(time.Now(), offset)
+			if err != nil {
+				return err
+			}
+			sprintFieldName, _, _ := db.GetMeta("sprint_field")
+			if sprintFieldName == "" {
+				sprintFieldName = cfg.SprintField
+			}
+			sprintField, err := db.FieldByName(sprintFieldName)
+			if err != nil || sprintField == nil {
+				return fmt.Errorf("sprint field %q not found in cache; run 'project-board sync'", sprintFieldName)
+			}
+			if err := client.UpdateFieldIteration(projectNodeID, it.ItemNodeID, sprintField.NodeID, sprint.IterationID); err != nil {
+				return fmt.Errorf("updating sprint: %w", err)
+			}
+			if err := db.UpdateItemSprint(it.ItemNodeID, sprint.IterationID); err != nil {
+				return err
+			}
+			fmt.Printf("Sprint updated to %s.\n", sprint.Title)
 		}
-		sprint, err := db.ResolveSprintByOffset(time.Now(), offset)
-		if err != nil {
-			return err
-		}
+	}
 
-		// Find the sprint/iteration field.
-		sprintFieldName, _, _ := db.GetMeta("sprint_field")
-		if sprintFieldName == "" {
-			sprintFieldName = cfg.SprintField
+	if flagSetOutcome != "" {
+		fmt.Printf("Updating outcome to %q...\n", flagSetOutcome)
+		outcomeField, err := db.FieldByName("Outcome")
+		if err != nil || outcomeField == nil {
+			return fmt.Errorf("outcome field not found in cache; run 'project-board sync'")
 		}
-		sprintField, err := db.FieldByName(sprintFieldName)
-		if err != nil || sprintField == nil {
-			return fmt.Errorf("sprint field %q not found in cache; run 'project-board sync'", sprintFieldName)
+		optionID := ""
+		for _, opt := range outcomeField.Options {
+			if strings.EqualFold(opt.Name, flagSetOutcome) {
+				optionID = opt.OptionID
+				break
+			}
 		}
-
-		if err := client.UpdateFieldIteration(projectNodeID, it.ItemNodeID, sprintField.NodeID, sprint.IterationID); err != nil {
-			return fmt.Errorf("updating sprint: %w", err)
+		if optionID == "" {
+			names := make([]string, len(outcomeField.Options))
+			for i, o := range outcomeField.Options {
+				names[i] = o.Name
+			}
+			return fmt.Errorf("unknown outcome %q; available: %s", flagSetOutcome, strings.Join(names, ", "))
 		}
-		if err := db.UpdateItemSprint(it.ItemNodeID, sprint.IterationID); err != nil {
+		if err := client.UpdateFieldSingleSelect(projectNodeID, it.ItemNodeID, outcomeField.NodeID, optionID); err != nil {
+			return fmt.Errorf("updating outcome: %w", err)
+		}
+		if err := db.UpdateItemOutcome(it.ItemNodeID, flagSetOutcome); err != nil {
 			return err
 		}
-		fmt.Printf("Sprint updated to %s.\n", sprint.Title)
+		fmt.Println("Outcome updated.")
+	}
+
+	if flagSetEpicStatus != "" {
+		fmt.Printf("Updating epic status to %q...\n", flagSetEpicStatus)
+		epicStatusField, err := db.FieldByName("EpicStatus")
+		if err != nil || epicStatusField == nil {
+			return fmt.Errorf("EpicStatus field not found in cache; run 'project-board sync'")
+		}
+		optionID := ""
+		for _, opt := range epicStatusField.Options {
+			if strings.EqualFold(opt.Name, flagSetEpicStatus) {
+				optionID = opt.OptionID
+				break
+			}
+		}
+		if optionID == "" {
+			names := make([]string, len(epicStatusField.Options))
+			for i, o := range epicStatusField.Options {
+				names[i] = o.Name
+			}
+			return fmt.Errorf("unknown epic status %q; available: %s", flagSetEpicStatus, strings.Join(names, ", "))
+		}
+		if err := client.UpdateFieldSingleSelect(projectNodeID, it.ItemNodeID, epicStatusField.NodeID, optionID); err != nil {
+			return fmt.Errorf("updating epic status: %w", err)
+		}
+		if err := db.UpdateItemEpicStatus(it.ItemNodeID, flagSetEpicStatus); err != nil {
+			return err
+		}
+		fmt.Println("Epic status updated.")
 	}
 
 	if flagClose {

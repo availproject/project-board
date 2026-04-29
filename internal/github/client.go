@@ -47,6 +47,7 @@ func (c *Client) graphqlRequest(query string, variables map[string]interface{}, 
 	}
 	req.Header.Set("Authorization", "bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("GraphQL-Features", "sub_issues")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -331,14 +332,16 @@ type ItemData struct {
 
 // IssueContent holds the issue data within a project item.
 type IssueContent struct {
-	ID        string
-	Number    int
-	Title     string
-	Body      string
-	State     string
-	URL       string
-	Assignees []string
-	Labels    []string
+	ID           string
+	Number       int
+	Title        string
+	Body         string
+	State        string
+	URL          string
+	Assignees    []string
+	Labels       []string
+	ParentNumber int    // 0 if no parent
+	ParentID     string // empty if no parent
 }
 
 // ItemFieldValue holds a raw field value from GraphQL.
@@ -377,6 +380,7 @@ func (c *Client) FetchItems(projectID string, progressFn func(fetched, total int
               url
               assignees(first: 10) { nodes { login } }
               labels(first: 20) { nodes { name } }
+              parent { id number }
             }
           }
           fieldValues(first: 20) {
@@ -488,6 +492,10 @@ func parseItemRaw(raw json.RawMessage) (*ItemData, error) {
 		Labels struct {
 			Nodes []struct{ Name string `json:"name"` } `json:"nodes"`
 		} `json:"labels"`
+		Parent *struct {
+			ID     string `json:"id"`
+			Number int    `json:"number"`
+		} `json:"parent"`
 	}
 	if err := json.Unmarshal(probe.Content, &issueProbe); err != nil {
 		return nil, err
@@ -496,17 +504,22 @@ func parseItemRaw(raw json.RawMessage) (*ItemData, error) {
 		return nil, nil
 	}
 
+	content := &IssueContent{
+		ID:     issueProbe.ID,
+		Number: issueProbe.Number,
+		Title:  issueProbe.Title,
+		Body:   issueProbe.Body,
+		State:  issueProbe.State,
+		URL:    issueProbe.URL,
+	}
+	if issueProbe.Parent != nil {
+		content.ParentNumber = issueProbe.Parent.Number
+		content.ParentID = issueProbe.Parent.ID
+	}
 	item := &ItemData{
-		ID:   probe.ID,
-		Type: probe.Type,
-		Content: &IssueContent{
-			ID:     issueProbe.ID,
-			Number: issueProbe.Number,
-			Title:  issueProbe.Title,
-			Body:   issueProbe.Body,
-			State:  issueProbe.State,
-			URL:    issueProbe.URL,
-		},
+		ID:      probe.ID,
+		Type:    probe.Type,
+		Content: content,
 	}
 	for _, a := range issueProbe.Assignees.Nodes {
 		item.Content.Assignees = append(item.Content.Assignees, a.Login)

@@ -13,9 +13,10 @@ import (
 )
 
 var syncCmd = &cobra.Command{
-	Use:   "sync",
-	Short: "Download all project board items to the local cache",
-	RunE:  runSync,
+	Use:     "sync",
+	Short:   "Download all project board items to the local cache",
+	RunE:    runSync,
+	GroupID: "util",
 }
 
 func init() {
@@ -161,7 +162,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		}
 
 		// Extract field values.
-		var sprintIterID, statusName, statusOptionID, teamArea, priority string
+		var sprintIterID, statusName, statusOptionID, teamArea, priority, kind, epicStatus, outcome string
 		for _, fv := range item.FieldValues {
 			switch fv.Type {
 			case "iteration":
@@ -177,6 +178,12 @@ func runSync(cmd *cobra.Command, args []string) error {
 					teamArea = fv.OptionName
 				case strings.EqualFold(fv.FieldName, "Priority"):
 					priority = fv.OptionName
+				case strings.EqualFold(fv.FieldName, "Kind"):
+					kind = fv.OptionName
+				case strings.EqualFold(fv.FieldName, "EpicStatus"):
+					epicStatus = fv.OptionName
+				case strings.EqualFold(fv.FieldName, "Outcome"):
+					outcome = fv.OptionName
 				}
 			case "text":
 				switch {
@@ -211,6 +218,10 @@ func runSync(cmd *cobra.Command, args []string) error {
 			Assignees:         string(assigneesJSON),
 			Labels:            string(labelsJSON),
 			SyncedAt:          syncedAt,
+			Kind:              kind,
+			EpicStatus:        epicStatus,
+			Outcome:           outcome,
+			ParentIssueNumber: item.Content.ParentNumber,
 		}); err != nil {
 			return fmt.Errorf("upserting item #%d: %w", item.Content.Number, err)
 		}

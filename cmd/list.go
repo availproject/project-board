@@ -13,22 +13,23 @@ import (
 var listAllSprints bool
 
 var listCmd = &cobra.Command{
-	Use:   "list [team] [sprint]",
-	Short: "List items for a team's sprint",
-	Long: `List items for a team's current sprint (or another sprint).
+	Use:   "slices [team] [sprint]",
+	Short: "List slices for a team's sprint",
+	Long: `List slices for a team's current sprint (or another sprint).
 
 Examples:
-  project-board list
-  project-board list 'Engineering'
-  project-board list 'Engineering' next
-  project-board list 'Engineering' current+2
-  project-board list 'Engineering' previous
-  project-board list 'Engineering' '<current'
-  project-board list 'Engineering' '<=current'
-  project-board list 'Engineering' '>=current'
-  project-board list --all`,
-	Args: cobra.MaximumNArgs(2),
-	RunE: runList,
+  project-board slices
+  project-board slices 'Engineering'
+  project-board slices 'Engineering' next
+  project-board slices 'Engineering' current+2
+  project-board slices 'Engineering' previous
+  project-board slices 'Engineering' '<current'
+  project-board slices 'Engineering' '<=current'
+  project-board slices 'Engineering' '>=current'
+  project-board slices --all`,
+	Args:    cobra.MaximumNArgs(2),
+	RunE:    runList,
+	GroupID: "work",
 }
 
 func init() {
@@ -89,9 +90,16 @@ func runList(cmd *cobra.Command, args []string) error {
 	first := true
 	for _, sprint := range sprints {
 		s := sprint // copy for pointer
-		items, err := db.ItemsForTeamSprint(team, s.IterationID)
+		// Get all items for the team/sprint, then filter to Kind=Slice
+		allItems, err := db.ItemsForTeamSprint(team, s.IterationID)
 		if err != nil {
 			return fmt.Errorf("querying items: %w", err)
+		}
+		var items []cache.Item
+		for _, it := range allItems {
+			if it.Kind == "" || it.Kind == "Slice" {
+				items = append(items, it)
+			}
 		}
 		if len(items) == 0 {
 			continue

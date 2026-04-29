@@ -54,7 +54,11 @@ CREATE TABLE IF NOT EXISTS items (
     priority           TEXT,
     assignees          TEXT NOT NULL DEFAULT '',
     labels             TEXT NOT NULL DEFAULT '',
-    synced_at          TEXT NOT NULL
+    synced_at          TEXT NOT NULL,
+    kind               TEXT NOT NULL DEFAULT '',
+    epic_status        TEXT NOT NULL DEFAULT '',
+    outcome            TEXT NOT NULL DEFAULT '',
+    parent_issue_number INTEGER NOT NULL DEFAULT 0
 );
 `
 
@@ -82,9 +86,51 @@ func (d *DB) Close() error {
 	return d.db.Close()
 }
 
+func columnExists(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, pk int
+		var name, colType, notNull string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 func applySchema(db *sql.DB) error {
 	if _, err := db.Exec(schema); err != nil {
 		return fmt.Errorf("applying schema: %w", err)
+	}
+	type colMigration struct {
+		column string
+		ddl    string
+	}
+	migrations := []colMigration{
+		{"kind", `ALTER TABLE items ADD COLUMN kind TEXT NOT NULL DEFAULT ''`},
+		{"epic_status", `ALTER TABLE items ADD COLUMN epic_status TEXT NOT NULL DEFAULT ''`},
+		{"outcome", `ALTER TABLE items ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`},
+		{"parent_issue_number", `ALTER TABLE items ADD COLUMN parent_issue_number INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, m := range migrations {
+		has, err := columnExists(db, "items", m.column)
+		if err != nil {
+			return fmt.Errorf("checking column %q: %w", m.column, err)
+		}
+		if has {
+			continue
+		}
+		if _, err := db.Exec(m.ddl); err != nil {
+			return fmt.Errorf("adding column %q: %w", m.column, err)
+		}
 	}
 	return nil
 }
@@ -299,14 +345,19 @@ type Item struct {
 	Assignees         string // JSON array
 	Labels            string // JSON array
 	SyncedAt          string
+	Kind              string
+	EpicStatus        string
+	Outcome           string
+	ParentIssueNumber int
 }
 
 // UpsertItem inserts or updates a project item.
 func (d *DB) UpsertItem(it Item) error {
 	_, err := d.db.Exec(`
 		INSERT INTO items(item_node_id, issue_node_id, issue_number, issue_url, title, body, state,
-			sprint_iteration_id, status, status_option_id, team_area, priority, assignees, labels, synced_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			sprint_iteration_id, status, status_option_id, team_area, priority, assignees, labels, synced_at,
+			kind, epic_status, outcome, parent_issue_number)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(item_node_id) DO UPDATE SET
 			issue_node_id=excluded.issue_node_id,
 			issue_number=excluded.issue_number,
@@ -321,7 +372,11 @@ func (d *DB) UpsertItem(it Item) error {
 			priority=excluded.priority,
 			assignees=excluded.assignees,
 			labels=excluded.labels,
-			synced_at=excluded.synced_at
+			synced_at=excluded.synced_at,
+			kind=excluded.kind,
+			epic_status=excluded.epic_status,
+			outcome=excluded.outcome,
+			parent_issue_number=excluded.parent_issue_number
 	`,
 		it.ItemNodeID, it.IssueNodeID, it.IssueNumber, it.IssueURL,
 		it.Title, it.Body, it.State,
@@ -331,6 +386,7 @@ func (d *DB) UpsertItem(it Item) error {
 		nullableString(it.TeamArea),
 		nullableString(it.Priority),
 		it.Assignees, it.Labels, it.SyncedAt,
+		it.Kind, it.EpicStatus, it.Outcome, it.ParentIssueNumber,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert item %q: %w", it.ItemNodeID, err)
@@ -343,7 +399,8 @@ func (d *DB) ItemByNumber(number int) (*Item, error) {
 	row := d.db.QueryRow(`
 		SELECT id, item_node_id, issue_node_id, issue_number, issue_url, title, body, state,
 			COALESCE(sprint_iteration_id,''), COALESCE(status,''), COALESCE(status_option_id,''),
-			COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at
+			COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at,
+			kind, epic_status, outcome, parent_issue_number
 		FROM items WHERE issue_number = ?`, number)
 	return scanItem(row)
 }
@@ -357,14 +414,16 @@ func (d *DB) ItemsForTeamSprint(team, sprintIterationID string) ([]Item, error) 
 		rows, err = d.db.Query(`
 			SELECT id, item_node_id, issue_node_id, issue_number, issue_url, title, body, state,
 				COALESCE(sprint_iteration_id,''), COALESCE(status,''), COALESCE(status_option_id,''),
-				COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at
+				COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at,
+				kind, epic_status, outcome, parent_issue_number
 			FROM items WHERE sprint_iteration_id = ?
 			ORDER BY issue_number ASC`, sprintIterationID)
 	} else {
 		rows, err = d.db.Query(`
 			SELECT id, item_node_id, issue_node_id, issue_number, issue_url, title, body, state,
 				COALESCE(sprint_iteration_id,''), COALESCE(status,''), COALESCE(status_option_id,''),
-				COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at
+				COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at,
+				kind, epic_status, outcome, parent_issue_number
 			FROM items WHERE team_area = ? COLLATE NOCASE AND sprint_iteration_id = ?
 			ORDER BY issue_number ASC`, team, sprintIterationID)
 	}
@@ -425,6 +484,7 @@ func scanItem(row *sql.Row) (*Item, error) {
 		&it.Title, &it.Body, &it.State,
 		&it.SprintIterationID, &it.Status, &it.StatusOptionID,
 		&it.TeamArea, &it.Priority, &it.Assignees, &it.Labels, &it.SyncedAt,
+		&it.Kind, &it.EpicStatus, &it.Outcome, &it.ParentIssueNumber,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -442,11 +502,91 @@ func scanItemRow(rows *sql.Rows) (*Item, error) {
 		&it.Title, &it.Body, &it.State,
 		&it.SprintIterationID, &it.Status, &it.StatusOptionID,
 		&it.TeamArea, &it.Priority, &it.Assignees, &it.Labels, &it.SyncedAt,
+		&it.Kind, &it.EpicStatus, &it.Outcome, &it.ParentIssueNumber,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("scan item row: %w", err)
 	}
 	return &it, nil
+}
+
+// ItemsForTeamKind returns items matching a team and kind ("Epic" or "Slice").
+// If team is empty, returns all items of that kind.
+func (d *DB) ItemsForTeamKind(team, kind string) ([]Item, error) {
+	var rows *sql.Rows
+	var err error
+	if team == "" {
+		rows, err = d.db.Query(`
+			SELECT id, item_node_id, issue_node_id, issue_number, issue_url, title, body, state,
+				COALESCE(sprint_iteration_id,''), COALESCE(status,''), COALESCE(status_option_id,''),
+				COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at,
+				kind, epic_status, outcome, parent_issue_number
+			FROM items WHERE kind = ? COLLATE NOCASE
+			ORDER BY issue_number ASC`, kind)
+	} else {
+		rows, err = d.db.Query(`
+			SELECT id, item_node_id, issue_node_id, issue_number, issue_url, title, body, state,
+				COALESCE(sprint_iteration_id,''), COALESCE(status,''), COALESCE(status_option_id,''),
+				COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at,
+				kind, epic_status, outcome, parent_issue_number
+			FROM items WHERE team_area = ? COLLATE NOCASE AND kind = ? COLLATE NOCASE
+			ORDER BY issue_number ASC`, team, kind)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query items by kind: %w", err)
+	}
+	defer rows.Close()
+	var items []Item
+	for rows.Next() {
+		it, err := scanItemRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *it)
+	}
+	return items, rows.Err()
+}
+
+// SlicesByParent returns all items whose parent_issue_number matches the given epic issue number.
+func (d *DB) SlicesByParent(epicIssueNumber int) ([]Item, error) {
+	rows, err := d.db.Query(`
+		SELECT id, item_node_id, issue_node_id, issue_number, issue_url, title, body, state,
+			COALESCE(sprint_iteration_id,''), COALESCE(status,''), COALESCE(status_option_id,''),
+			COALESCE(team_area,''), COALESCE(priority,''), assignees, labels, synced_at,
+			kind, epic_status, outcome, parent_issue_number
+		FROM items WHERE parent_issue_number = ?
+		ORDER BY issue_number ASC`, epicIssueNumber)
+	if err != nil {
+		return nil, fmt.Errorf("query slices by parent: %w", err)
+	}
+	defer rows.Close()
+	var items []Item
+	for rows.Next() {
+		it, err := scanItemRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *it)
+	}
+	return items, rows.Err()
+}
+
+// UpdateItemKind updates the kind field of an item in the cache.
+func (d *DB) UpdateItemKind(itemNodeID, kind string) error {
+	_, err := d.db.Exec(`UPDATE items SET kind=? WHERE item_node_id=?`, kind, itemNodeID)
+	return err
+}
+
+// UpdateItemEpicStatus updates the epic_status field of an item in the cache.
+func (d *DB) UpdateItemEpicStatus(itemNodeID, epicStatus string) error {
+	_, err := d.db.Exec(`UPDATE items SET epic_status=? WHERE item_node_id=?`, epicStatus, itemNodeID)
+	return err
+}
+
+// UpdateItemOutcome updates the outcome field of an item in the cache.
+func (d *DB) UpdateItemOutcome(itemNodeID, outcome string) error {
+	_, err := d.db.Exec(`UPDATE items SET outcome=? WHERE item_node_id=?`, outcome, itemNodeID)
+	return err
 }
 
 func nullableString(s string) interface{} {

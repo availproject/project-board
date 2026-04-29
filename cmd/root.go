@@ -25,3 +25,8 @@ func Execute() {
 		os.Exit(1)
 	}
 }
+
+func init() {
+	rootCmd.AddGroup(&cobra.Group{ID: "work", Title: "Commands:"})
+	rootCmd.AddGroup(&cobra.Group{ID: "util", Title: "Utilities:"})
+}

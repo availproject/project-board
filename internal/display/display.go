@@ -37,18 +37,19 @@ func PrintList(items []cache.Item, sprint *cache.Sprint) {
 		fmt.Printf("Sprint: %s  (%s)\n\n", sprint.Title, cache.SprintDateRange(sprint))
 	}
 
-	header := fmt.Sprintf("%-6s %-42s %-14s %-14s %-12s",
-		"#", "Title", "Status", "Sprint", "Assignee")
+	header := fmt.Sprintf("%-6s %-38s %-12s %-12s %-12s %-12s",
+		"#", "Title", "Status", "Outcome", "Sprint", "Assignee")
 	fmt.Println(header)
 	fmt.Println(strings.Repeat("─", len(header)))
 
 	for _, it := range items {
 		num := fmt.Sprintf("%d", it.IssueNumber)
-		title := truncate(it.Title, 40)
-		status := truncate(it.Status, 12)
+		title := truncate(it.Title, 36)
+		status := truncate(it.Status, 10)
+		outcome := truncate(it.Outcome, 10)
 		sprintLabel := ""
 		if sprint != nil {
-			sprintLabel = truncate(sprint.Title, 12)
+			sprintLabel = truncate(sprint.Title, 10)
 		}
 		assignee := ""
 		logins := parseJSONStringArray(it.Assignees)
@@ -58,8 +59,8 @@ func PrintList(items []cache.Item, sprint *cache.Sprint) {
 				assignee += fmt.Sprintf("+%d", len(logins)-1)
 			}
 		}
-		fmt.Printf("%-6s %-42s %-14s %-14s %-12s\n",
-			num, title, status, sprintLabel, assignee)
+		fmt.Printf("%-6s %-38s %-12s %-12s %-12s %-12s\n",
+			num, title, status, outcome, sprintLabel, assignee)
 	}
 
 	if len(items) == 0 {
@@ -72,7 +73,13 @@ func PrintTask(it cache.Item, sprint *cache.Sprint) {
 	fmt.Printf("#%d  %s\n", it.IssueNumber, it.Title)
 	fmt.Println(strings.Repeat("─", 44))
 
+	printField("Kind", it.Kind)
 	printField("Status", it.Status)
+	printField("EpicStatus", it.EpicStatus)
+	printField("Outcome", it.Outcome)
+	if it.ParentIssueNumber > 0 {
+		printField("Epic", fmt.Sprintf("#%d", it.ParentIssueNumber))
+	}
 	if sprint != nil {
 		printField("Sprint", fmt.Sprintf("%s  (%s)", sprint.Title, cache.SprintDateRange(sprint)))
 	} else if it.SprintIterationID != "" {
