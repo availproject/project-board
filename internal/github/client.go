@@ -787,29 +787,34 @@ func (c *Client) GetIssueIntID(owner, repo string, number int) (int64, error) {
 	return issue.ID, nil
 }
 
-// AddSubIssue adds a sub-issue to an epic using the GitHub sub-issues REST API.
-// subIssueIntID is the integer database ID of the slice issue.
-func (c *Client) AddSubIssue(owner, repo string, epicNumber int, subIssueIntID int64) error {
-	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/issues/%d/sub_issues", owner, repo, epicNumber)
-	body, _ := json.Marshal(map[string]int64{"sub_issue_id": subIssueIntID})
-	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "bearer "+c.token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated {
-		raw, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("add sub-issue: HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
-	}
-	return nil
+// AddSubIssue adds a sub-issue to a parent issue using the GraphQL addSubIssue mutation.
+// epicIssueNodeID and subIssueNodeID are GitHub issue node IDs. replaceParent re-parents
+// the sub-issue if it already belongs to a different parent.
+func (c *Client) AddSubIssue(epicIssueNodeID, subIssueNodeID string, replaceParent bool) error {
+	const q = `mutation($issueId: ID!, $subIssueId: ID!, $replaceParent: Boolean) {
+  addSubIssue(input: { issueId: $issueId subIssueId: $subIssueId replaceParent: $replaceParent }) {
+    issue { id }
+  }
+}`
+	return c.graphqlRequest(q, map[string]interface{}{
+		"issueId":       epicIssueNodeID,
+		"subIssueId":    subIssueNodeID,
+		"replaceParent": replaceParent,
+	}, &struct{}{})
+}
+
+// RemoveSubIssue removes a sub-issue from its parent using the GraphQL removeSubIssue mutation.
+// parentIssueNodeID and subIssueNodeID are GitHub issue node IDs (e.g. I_kwDO...).
+func (c *Client) RemoveSubIssue(parentIssueNodeID, subIssueNodeID string) error {
+	const q = `mutation($issueId: ID!, $subIssueId: ID!) {
+  removeSubIssue(input: { issueId: $issueId subIssueId: $subIssueId }) {
+    issue { id }
+  }
+}`
+	return c.graphqlRequest(q, map[string]interface{}{
+		"issueId":    parentIssueNodeID,
+		"subIssueId": subIssueNodeID,
+	}, &struct{}{})
 }
 
 // FetchIssueTemplates fetches all .yml files from .github/ISSUE_TEMPLATE/ in

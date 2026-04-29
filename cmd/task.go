@@ -25,6 +25,7 @@ var (
 	flagClearSprint   bool
 	flagClearKind     bool
 	flagClearOutcome  bool
+	flagClearEpic     bool
 )
 
 var showCmd = &cobra.Command{
@@ -55,6 +56,7 @@ func init() {
 	showCmd.Flags().StringVar(&flagSetOutcome, "set-outcome", "", "Update the outcome field (slices)")
 	showCmd.Flags().StringVar(&flagSetEpicStatus, "set-epic-status", "", "Update the epic status (epics)")
 	showCmd.Flags().IntVar(&flagSetEpic, "set-epic", 0, "Set parent epic by issue number (slices only)")
+	showCmd.Flags().BoolVar(&flagClearEpic, "clear-epic", false, "Remove the parent epic relationship")
 	showCmd.Flags().BoolVar(&flagClearSprint, "clear-sprint", false, "Remove the sprint field value")
 	showCmd.Flags().BoolVar(&flagClearKind, "clear-kind", false, "Remove the Kind field value")
 	showCmd.Flags().BoolVar(&flagClearOutcome, "clear-outcome", false, "Remove the Outcome field value")
@@ -87,7 +89,7 @@ func runShow(cmd *cobra.Command, args []string) error {
 
 	isMutation := flagSetTitle != "" || flagSetStatus != "" || flagSetSprint != "" ||
 		flagSetBody != "" || flagClose || flagReopen || flagSetOutcome != "" || flagSetEpicStatus != "" ||
-		flagSetEpic > 0 || flagClearSprint || flagClearKind || flagClearOutcome
+		flagSetEpic > 0 || flagClearSprint || flagClearKind || flagClearOutcome || flagClearEpic
 
 	if isMutation {
 		return runShowMutation(cfg, db, issueNum)
@@ -321,6 +323,28 @@ func runShowMutation(cfg *config.Config, db *cache.DB, issueNum int) error {
 		}
 	}
 
+	if flagClearEpic {
+		if it.ParentIssueNodeID == "" {
+			fmt.Println("No parent epic set; nothing to clear.")
+		} else {
+			parent, err := db.ItemByIssueNodeID(it.ParentIssueNodeID)
+			if err != nil {
+				return fmt.Errorf("looking up parent: %w", err)
+			}
+			if parent == nil {
+				return fmt.Errorf("parent issue not found in cache; run 'project-board sync'")
+			}
+			fmt.Printf("Removing from parent epic #%d...\n", parent.IssueNumber)
+			if err := client.RemoveSubIssue(parent.IssueNodeID, it.IssueNodeID); err != nil {
+				return fmt.Errorf("removing parent epic: %w", err)
+			}
+			if err := db.UpdateItemParent(it.ItemNodeID, ""); err != nil {
+				return err
+			}
+			fmt.Println("Parent epic cleared.")
+		}
+	}
+
 	if flagClearSprint {
 		sprintFieldName, _, _ := db.GetMeta("sprint_field")
 		if sprintFieldName == "" {
@@ -383,21 +407,8 @@ func runShowMutation(cfg *config.Config, db *cache.DB, issueNum int) error {
 				return fmt.Errorf("epic #%d not found in cache; run 'project-board sync'", flagSetEpic)
 			}
 
-			// Parse owner/repo from the slice's issue URL (https://github.com/owner/repo/issues/N).
-			urlParts := strings.Split(strings.TrimPrefix(it.IssueURL, "https://github.com/"), "/")
-			if len(urlParts) < 4 {
-				return fmt.Errorf("cannot parse repo from issue URL %q", it.IssueURL)
-			}
-			owner, repo := urlParts[0], urlParts[1]
-
-			fmt.Printf("Fetching integer ID for issue #%d...\n", it.IssueNumber)
-			sliceIntID, err := client.GetIssueIntID(owner, repo, it.IssueNumber)
-			if err != nil {
-				return fmt.Errorf("fetching issue ID: %w", err)
-			}
-
 			fmt.Printf("Setting parent epic to #%d...\n", flagSetEpic)
-			if err := client.AddSubIssue(owner, repo, flagSetEpic, sliceIntID); err != nil {
+			if err := client.AddSubIssue(epic.IssueNodeID, it.IssueNodeID, true); err != nil {
 				return fmt.Errorf("setting parent epic: %w", err)
 			}
 			if err := db.UpdateItemParent(it.ItemNodeID, epic.IssueNodeID); err != nil {
