@@ -10,6 +10,8 @@ import (
 	"github.com/thunderkeys/project-board/internal/display"
 )
 
+var listAllSprints bool
+
 var listCmd = &cobra.Command{
 	Use:   "list [team] [sprint]",
 	Short: "List items for a team's sprint",
@@ -20,12 +22,17 @@ Examples:
   project-board list 'Engineering'
   project-board list 'Engineering' next
   project-board list 'Engineering' current+2
-  project-board list 'Engineering' previous`,
+  project-board list 'Engineering' previous
+  project-board list 'Engineering' '<current'
+  project-board list 'Engineering' '<=current'
+  project-board list 'Engineering' '>=current'
+  project-board list --all`,
 	Args: cobra.MaximumNArgs(2),
 	RunE: runList,
 }
 
 func init() {
+	listCmd.Flags().BoolVar(&listAllSprints, "all", false, "list all sprints")
 	rootCmd.AddCommand(listCmd)
 }
 
@@ -56,26 +63,47 @@ func runList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("set default_team in ~/.config/project-board/config.yaml or pass a team argument")
 	}
 
-	// Determine sprint offset.
+	// Determine sprint query.
 	sprintArg := "current"
-	if len(args) >= 2 {
+	if listAllSprints {
+		sprintArg = "all"
+	} else if len(args) >= 2 {
 		sprintArg = args[1]
 	}
-	offset, err := cache.ParseSprintArg(sprintArg)
+
+	q, err := cache.ParseSprintQuery(sprintArg)
 	if err != nil {
 		return err
 	}
 
-	sprint, err := db.ResolveSprintByOffset(time.Now(), offset)
+	sprints, err := db.ResolveSprintsByQuery(time.Now(), q)
 	if err != nil {
 		return err
 	}
 
-	items, err := db.ItemsForTeamSprint(team, sprint.IterationID)
-	if err != nil {
-		return fmt.Errorf("querying items: %w", err)
+	if len(sprints) == 0 {
+		fmt.Println("(no sprints matched)")
+		return nil
 	}
 
-	display.PrintList(items, sprint)
+	first := true
+	for _, sprint := range sprints {
+		s := sprint // copy for pointer
+		items, err := db.ItemsForTeamSprint(team, s.IterationID)
+		if err != nil {
+			return fmt.Errorf("querying items: %w", err)
+		}
+		if len(items) == 0 {
+			continue
+		}
+		if !first {
+			fmt.Println()
+		}
+		display.PrintListSection(items, &s)
+		first = false
+	}
+	if first {
+		fmt.Println("(no items)")
+	}
 	return nil
 }

@@ -24,6 +24,13 @@ func WarnIfStale(db *cache.DB) {
 	}
 }
 
+// PrintListSection renders a sprint header followed by its items. It is meant
+// for use when listing multiple sprints; the caller decides whether to print a
+// blank line between sections.
+func PrintListSection(items []cache.Item, sprint *cache.Sprint) {
+	PrintList(items, sprint)
+}
+
 // PrintList renders the list table for a set of items and a sprint.
 func PrintList(items []cache.Item, sprint *cache.Sprint) {
 	if sprint != nil {
