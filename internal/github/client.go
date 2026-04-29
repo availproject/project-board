@@ -701,6 +701,24 @@ func (c *Client) UpdateFieldText(projectID, itemID, fieldID, text string) error 
 	}, &struct{}{})
 }
 
+// ClearProjectField removes a field value from a project item.
+func (c *Client) ClearProjectField(projectID, itemID, fieldID string) error {
+	const q = `mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!) {
+  clearProjectV2ItemFieldValue(input: {
+    projectId: $projectId
+    itemId: $itemId
+    fieldId: $fieldId
+  }) {
+    projectV2Item { id }
+  }
+}`
+	return c.graphqlRequest(q, map[string]interface{}{
+		"projectId": projectID,
+		"itemId":    itemID,
+		"fieldId":   fieldID,
+	}, &struct{}{})
+}
+
 // UpdateIssue updates the title, body, and/or state of an issue.
 // Pass empty strings to leave title/body unchanged; pass "" for state to skip.
 func (c *Client) UpdateIssue(issueNodeID, title, body, state string) error {

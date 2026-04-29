@@ -22,6 +22,9 @@ var (
 	flagSetOutcome    string
 	flagSetEpicStatus string
 	flagSetEpic       int
+	flagClearSprint   bool
+	flagClearKind     bool
+	flagClearOutcome  bool
 )
 
 var showCmd = &cobra.Command{
@@ -52,6 +55,9 @@ func init() {
 	showCmd.Flags().StringVar(&flagSetOutcome, "set-outcome", "", "Update the outcome field (slices)")
 	showCmd.Flags().StringVar(&flagSetEpicStatus, "set-epic-status", "", "Update the epic status (epics)")
 	showCmd.Flags().IntVar(&flagSetEpic, "set-epic", 0, "Set parent epic by issue number (slices only)")
+	showCmd.Flags().BoolVar(&flagClearSprint, "clear-sprint", false, "Remove the sprint field value")
+	showCmd.Flags().BoolVar(&flagClearKind, "clear-kind", false, "Remove the Kind field value")
+	showCmd.Flags().BoolVar(&flagClearOutcome, "clear-outcome", false, "Remove the Outcome field value")
 	rootCmd.AddCommand(showCmd)
 }
 
@@ -80,7 +86,8 @@ func runShow(cmd *cobra.Command, args []string) error {
 	}
 
 	isMutation := flagSetTitle != "" || flagSetStatus != "" || flagSetSprint != "" ||
-		flagSetBody != "" || flagClose || flagReopen || flagSetOutcome != "" || flagSetEpicStatus != "" || flagSetEpic > 0
+		flagSetBody != "" || flagClose || flagReopen || flagSetOutcome != "" || flagSetEpicStatus != "" ||
+		flagSetEpic > 0 || flagClearSprint || flagClearKind || flagClearOutcome
 
 	if isMutation {
 		return runShowMutation(cfg, db, issueNum)
@@ -312,6 +319,55 @@ func runShowMutation(cfg *config.Config, db *cache.DB, issueNum int) error {
 			}
 			fmt.Println("Issue reopened.")
 		}
+	}
+
+	if flagClearSprint {
+		sprintFieldName, _, _ := db.GetMeta("sprint_field")
+		if sprintFieldName == "" {
+			sprintFieldName = cfg.SprintField
+		}
+		sprintField, err := db.FieldByName(sprintFieldName)
+		if err != nil || sprintField == nil {
+			return fmt.Errorf("sprint field not found in cache; run 'project-board sync'")
+		}
+		fmt.Println("Clearing sprint...")
+		if err := client.ClearProjectField(projectNodeID, it.ItemNodeID, sprintField.NodeID); err != nil {
+			return fmt.Errorf("clearing sprint: %w", err)
+		}
+		if err := db.UpdateItemSprint(it.ItemNodeID, ""); err != nil {
+			return err
+		}
+		fmt.Println("Sprint cleared.")
+	}
+
+	if flagClearKind {
+		kindField, err := db.FieldByName("Kind")
+		if err != nil || kindField == nil {
+			return fmt.Errorf("Kind field not found in cache; run 'project-board sync'")
+		}
+		fmt.Println("Clearing Kind...")
+		if err := client.ClearProjectField(projectNodeID, it.ItemNodeID, kindField.NodeID); err != nil {
+			return fmt.Errorf("clearing Kind: %w", err)
+		}
+		if err := db.UpdateItemKind(it.ItemNodeID, ""); err != nil {
+			return err
+		}
+		fmt.Println("Kind cleared.")
+	}
+
+	if flagClearOutcome {
+		outcomeField, err := db.FieldByName("Outcome")
+		if err != nil || outcomeField == nil {
+			return fmt.Errorf("Outcome field not found in cache; run 'project-board sync'")
+		}
+		fmt.Println("Clearing Outcome...")
+		if err := client.ClearProjectField(projectNodeID, it.ItemNodeID, outcomeField.NodeID); err != nil {
+			return fmt.Errorf("clearing Outcome: %w", err)
+		}
+		if err := db.UpdateItemOutcome(it.ItemNodeID, ""); err != nil {
+			return err
+		}
+		fmt.Println("Outcome cleared.")
 	}
 
 	if flagSetEpic > 0 {
