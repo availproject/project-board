@@ -24,43 +24,50 @@ func WarnIfStale(db *cache.DB) {
 	}
 }
 
-// PrintListSection renders a sprint header followed by its items. It is meant
-// for use when listing multiple sprints; the caller decides whether to print a
-// blank line between sections.
-func PrintListSection(items []cache.Item, sprint *cache.Sprint) {
-	PrintList(items, sprint)
-}
+// DefaultColumns are used when no view or --columns flag is set.
+var DefaultColumns = []string{"number", "title", "status", "sprint", "assignee"}
 
-// PrintList renders the list table for a set of items and a sprint.
-func PrintList(items []cache.Item, sprint *cache.Sprint) {
-	if sprint != nil {
-		fmt.Printf("Sprint: %s  (%s)\n\n", sprint.Title, cache.SprintDateRange(sprint))
+// PrintItems renders a table of items using the specified columns.
+// envs must correspond 1:1 with items; each env is from cache.ItemEnv.
+func PrintItems(items []cache.Item, envs []map[string]any, columns []string) {
+	if len(columns) == 0 {
+		columns = DefaultColumns
 	}
 
-	header := fmt.Sprintf("%-6s %-38s %-12s %-12s %-12s %-12s",
-		"#", "Title", "Status", "Outcome", "Sprint", "Assignee")
+	// Build column widths: fixed for number, flexible for others.
+	widths := make([]int, len(columns))
+	for i, col := range columns {
+		widths[i] = max(len(col), columnDefaultWidth(col))
+	}
+	// Measure data widths.
+	for _, env := range envs {
+		for i, col := range columns {
+			v := columnValue(col, env)
+			if len(v) > widths[i] {
+				widths[i] = len(v)
+			}
+		}
+	}
+	// Cap title column.
+	for i, col := range columns {
+		if col == "title" && widths[i] > 50 {
+			widths[i] = 50
+		}
+	}
+
+	// Header.
+	header := formatRow(columns, widths)
 	fmt.Println(header)
 	fmt.Println(strings.Repeat("─", len(header)))
 
-	for _, it := range items {
-		num := fmt.Sprintf("%d", it.IssueNumber)
-		title := truncate(it.Title, 36)
-		status := truncate(it.Status, 10)
-		outcome := truncate(it.Outcome, 10)
-		sprintLabel := ""
-		if sprint != nil {
-			sprintLabel = truncate(sprint.Title, 10)
+	for i, it := range items {
+		_ = it
+		row := make([]string, len(columns))
+		for j, col := range columns {
+			v := columnValue(col, envs[i])
+			row[j] = truncate(v, widths[j])
 		}
-		assignee := ""
-		logins := parseJSONStringArray(it.Assignees)
-		if len(logins) > 0 {
-			assignee = logins[0]
-			if len(logins) > 1 {
-				assignee += fmt.Sprintf("+%d", len(logins)-1)
-			}
-		}
-		fmt.Printf("%-6s %-38s %-12s %-12s %-12s %-12s\n",
-			num, title, status, outcome, sprintLabel, assignee)
+		fmt.Println(formatRow(row, widths))
 	}
 
 	if len(items) == 0 {
@@ -68,39 +75,83 @@ func PrintList(items []cache.Item, sprint *cache.Sprint) {
 	}
 }
 
-// PrintTask renders full detail for a single task.
-// parentEpicNum is the parent epic's issue number (0 if none).
-func PrintTask(it cache.Item, sprint *cache.Sprint, parentEpicNum int) {
+func formatRow(values []string, widths []int) string {
+	parts := make([]string, len(values))
+	for i, v := range values {
+		parts[i] = fmt.Sprintf("%-*s", widths[i], v)
+	}
+	return strings.TrimRight(strings.Join(parts, "  "), " ")
+}
+
+func columnValue(col string, env map[string]any) string {
+	if col == "assignee" {
+		// Special: pull from the item env's assignees field which is a JSON array stored separately.
+		// The caller should put assignees in the env as a pre-formatted string under "assignee".
+		if v, ok := env["assignee"]; ok {
+			return fmt.Sprintf("%v", v)
+		}
+		return ""
+	}
+	v, ok := env[col]
+	if !ok || v == nil {
+		return ""
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+func columnDefaultWidth(col string) int {
+	switch col {
+	case "number":
+		return 6
+	case "title":
+		return 40
+	case "status":
+		return 14
+	case "sprint":
+		return 12
+	case "assignee":
+		return 14
+	default:
+		return 12
+	}
+}
+
+// PrintTask renders full detail for a single item.
+// hiddenFields is a set of normalized field keys to suppress (from item_type config).
+func PrintTask(it cache.Item, sprint *cache.Sprint, hiddenFields map[string]bool) {
 	fmt.Printf("#%d  %s\n", it.IssueNumber, it.Title)
 	fmt.Println(strings.Repeat("─", 44))
 
-	printField("Kind", it.Kind)
-	printField("Status", it.Status)
-	printField("EpicStatus", it.EpicStatus)
-	printField("Outcome", it.Outcome)
-	if parentEpicNum > 0 {
-		printField("Epic", fmt.Sprintf("#%d", parentEpicNum))
+	printFieldIf("Kind", it.Kind, hiddenFields)
+	printFieldIf("Status", it.Status, hiddenFields)
+	printFieldIf("EpicStatus", it.EpicStatus, hiddenFields)
+	printFieldIf("Outcome", it.Outcome, hiddenFields)
+
+	if it.ParentIssueNumber > 0 {
+		printFieldIf("Parent", fmt.Sprintf("#%d", it.ParentIssueNumber), hiddenFields)
 	}
+
 	if sprint != nil {
-		printField("Sprint", fmt.Sprintf("%s  (%s)", sprint.Title, cache.SprintDateRange(sprint)))
-	} else if it.SprintIterationID != "" {
-		printField("Sprint", it.SprintIterationID)
+		printFieldIf("Sprint", fmt.Sprintf("%s  (%s)", sprint.Title, cache.SprintDateRange(sprint)), hiddenFields)
+	} else if it.SprintTitle != "" {
+		printFieldIf("Sprint", it.SprintTitle, hiddenFields)
 	}
-	printField("Team", it.TeamArea)
-	printField("Priority", it.Priority)
 
-	assignees := parseJSONStringArray(it.Assignees)
+	printFieldIf("Team", it.TeamArea, hiddenFields)
+	printFieldIf("Priority", it.Priority, hiddenFields)
+
+	assignees := ParseJSONStringArray(it.Assignees)
 	if len(assignees) > 0 {
-		printField("Assignees", strings.Join(assignees, ", "))
+		printFieldIf("Assignees", strings.Join(assignees, ", "), hiddenFields)
 	}
 
-	labels := parseJSONStringArray(it.Labels)
+	labels := ParseJSONStringArray(it.Labels)
 	if len(labels) > 0 {
-		printField("Labels", strings.Join(labels, ", "))
+		printFieldIf("Labels", strings.Join(labels, ", "), hiddenFields)
 	}
 
-	printField("State", it.State)
-	printField("URL", it.IssueURL)
+	printFieldIf("State", it.State, hiddenFields)
+	printFieldIf("URL", it.IssueURL, hiddenFields)
 
 	if it.Body != "" {
 		fmt.Println()
@@ -108,8 +159,12 @@ func PrintTask(it cache.Item, sprint *cache.Sprint, parentEpicNum int) {
 	}
 }
 
-func printField(label, value string) {
+func printFieldIf(label, value string, hidden map[string]bool) {
 	if value == "" {
+		return
+	}
+	key := cache.NormalizeFieldKey(label)
+	if hidden[key] || hidden[strings.ToLower(label)] {
 		return
 	}
 	fmt.Printf("%-10s %s\n", label+":", value)
@@ -152,4 +207,24 @@ func parseJSONStringArray(s string) []string {
 		return nil
 	}
 	return arr
+}
+
+// BuildAssigneeString formats an assignees JSON array as a display string.
+func BuildAssigneeString(assigneesJSON string) string {
+	logins := parseJSONStringArray(assigneesJSON)
+	if len(logins) == 0 {
+		return ""
+	}
+	s := logins[0]
+	if len(logins) > 1 {
+		s += fmt.Sprintf("+%d", len(logins)-1)
+	}
+	return s
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

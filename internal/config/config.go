@@ -8,15 +8,36 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ItemType describes how to match and display a category of items.
+type ItemType struct {
+	Name             string   `yaml:"name"`
+	Match            string   `yaml:"match"`             // expr expression; "true" = catch-all default
+	Hide             []string `yaml:"hide"`              // normalized field keys to hide in show output
+	HideSubitems     bool     `yaml:"hide_subitems"`     // suppress child item list in show output
+	TerminalStatuses []string `yaml:"terminal_statuses"` // statuses that mean "done"
+	Template         string   `yaml:"template"`          // template name to use when creating this item type
+}
+
+// View describes a saved query with display configuration.
+type View struct {
+	Name          string   `yaml:"name"`
+	Query         string   `yaml:"query"`         // expr expression
+	Columns       []string `yaml:"columns"`       // normalized field keys to display
+	GroupBy       string   `yaml:"group_by"`      // normalized field key to group by
+	ShowHierarchy bool     `yaml:"show_hierarchy"` // expand sub-items in list output
+}
+
 // Config holds all configuration loaded from config.yaml.
 type Config struct {
-	GitHubToken  string `yaml:"github_token"`
-	ProjectURL   string `yaml:"project_url"`
-	DefaultTeam  string `yaml:"default_team"`
-	DefaultRepo  string `yaml:"default_repo"`
-	TemplateRepo string `yaml:"template_repo"` // repo to fetch issue templates from; defaults to default_repo
-	TeamField    string `yaml:"team_field"`
-	SprintField  string `yaml:"sprint_field"`
+	GitHubToken  string     `yaml:"github_token"`
+	ProjectURL   string     `yaml:"project_url"`
+	DefaultTeam  string     `yaml:"default_team"`
+	DefaultRepo  string     `yaml:"default_repo"`
+	TemplateRepo string     `yaml:"template_repo"` // repo to fetch issue templates from; defaults to default_repo
+	TeamField    string     `yaml:"team_field"`
+	SprintField  string     `yaml:"sprint_field"`
+	ItemTypes    []ItemType `yaml:"item_types"`
+	Views        []View     `yaml:"views"`
 }
 
 // ConfigDir returns the path to ~/.config/project-board/.
@@ -87,6 +108,16 @@ func (c *Config) Validate() error {
 	}
 	if c.ProjectURL == "" {
 		return fmt.Errorf("project_url is required in config")
+	}
+	return nil
+}
+
+// FindView returns the named view by its Name field, or nil if not found.
+func (c *Config) FindView(name string) *View {
+	for i := range c.Views {
+		if c.Views[i].Name == name {
+			return &c.Views[i]
+		}
 	}
 	return nil
 }

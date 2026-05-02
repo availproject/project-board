@@ -9,9 +9,9 @@ import (
 
 var rootCmd = &cobra.Command{
 	Use:   "project-board",
-	Short: "GitHub ProjectV2 board CLI — sync, list, view, and update tasks",
+	Short: "GitHub ProjectV2 board CLI — sync, query, and update items",
 	Long: `project-board syncs a GitHub ProjectV2 board to a local SQLite cache
-and lets you list, view, create, and update tasks from the terminal.
+and lets you query, view, create, update, and archive items from the terminal.
 
 Configuration: ~/.config/project-board/config.yaml`,
 	SilenceUsage:  true,

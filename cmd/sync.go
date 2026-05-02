@@ -62,7 +62,6 @@ func runSync(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("parsing project URL: %w", err)
 	}
 
-	// Check if we have a cached project node ID.
 	projectNodeID, _, _ := db.GetMeta("project_node_id")
 	if projectNodeID == "" {
 		fmt.Println("Resolving project...")
@@ -92,9 +91,10 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	for _, f := range fields {
 		fieldID, err := db.UpsertField(cache.Field{
-			NodeID:    f.ID,
-			Name:      f.Name,
-			FieldType: f.FieldType,
+			NodeID:        f.ID,
+			Name:          f.Name,
+			FieldType:     f.FieldType,
+			NormalizedKey: cache.NormalizeFieldKey(f.Name),
 		})
 		if err != nil {
 			return fmt.Errorf("upserting field %q: %w", f.Name, err)
@@ -104,7 +104,6 @@ func runSync(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("upserting field option %q: %w", opt.Name, err)
 			}
 		}
-		// Upsert sprint iterations.
 		for _, it := range f.Iterations {
 			if err := db.UpsertSprint(cache.Sprint{
 				IterationID:  it.ID,
@@ -130,7 +129,6 @@ func runSync(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("  %d fields loaded.\n", len(fields))
 
-	// Store the field name→nodeID mapping for the sprint/team fields.
 	if err := db.SetMeta("sprint_field", cfg.SprintField); err != nil {
 		return err
 	}
@@ -138,7 +136,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Step 3: Fetch issue templates.
+	// Step 3: Fetch issue templates (store all by filename, no hardcoded kind matching).
 	if cfg.TemplateRepo != "" {
 		parts := strings.SplitN(cfg.TemplateRepo, "/", 2)
 		if len(parts) == 2 {
@@ -149,25 +147,14 @@ func runSync(cmd *cobra.Command, args []string) error {
 			} else {
 				stored := 0
 				for filename, raw := range templates {
-					name, body, err := gh.ParseIssueFormTemplate(raw)
+					_, body, err := gh.ParseIssueFormTemplate(raw)
 					if err != nil {
 						continue
 					}
-					// Match template to kind by name or filename.
-					lower := strings.ToLower(name + " " + filename)
-					var key string
-					switch {
-					case strings.Contains(lower, "epic"):
-						key = "template_epic"
-					case strings.Contains(lower, "slice") || strings.Contains(lower, "sprint"):
-						key = "template_slice"
+					if err := db.SetMeta("template_"+filename, body); err != nil {
+						return fmt.Errorf("storing template %q: %w", filename, err)
 					}
-					if key != "" {
-						if err := db.SetMeta(key, body); err != nil {
-							return fmt.Errorf("storing template %q: %w", name, err)
-						}
-						stored++
-					}
+					stored++
 				}
 				fmt.Printf("  %d template(s) stored.\n", stored)
 			}
@@ -178,8 +165,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 	fmt.Print("Fetching items...")
 	syncedAt := time.Now().UTC().Format(time.RFC3339)
 
-	var allItems []gh.ItemData
-	allItems, err = client.FetchItems(projectNodeID, func(fetched, _ int) {
+	allItems, err := client.FetchItems(projectNodeID, func(fetched, _ int) {
 		fmt.Printf("\rFetching items... %d", fetched)
 	})
 	if err != nil {
@@ -187,7 +173,6 @@ func runSync(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 
-	// Build field name lookup for sprint/team/status/priority.
 	sprintFieldName := cfg.SprintField
 	teamFieldName := cfg.TeamField
 
@@ -197,38 +182,53 @@ func runSync(cmd *cobra.Command, args []string) error {
 			continue
 		}
 
-		// Extract field values.
-		var sprintIterID, statusName, statusOptionID, teamArea, priority, kind, epicStatus, outcome string
+		// Extract well-known field values into dedicated columns.
+		var sprintIterID, sprintTitle, statusName, statusOptionID, teamArea, priority, kind, epicStatus, outcome string
+
+		// Build the generic custom_fields JSON from ALL field values.
+		customFields := map[string]any{}
+
 		for _, fv := range item.FieldValues {
+			nk := cache.NormalizeFieldKey(fv.FieldName)
 			switch fv.Type {
 			case "iteration":
 				if strings.EqualFold(fv.FieldName, sprintFieldName) {
 					sprintIterID = fv.IterationID
+					sprintTitle = fv.IterTitle
+					customFields["sprint"] = fv.IterTitle
 				}
+				customFields[nk] = fv.IterTitle
 			case "single_select":
+				customFields[nk] = fv.OptionName
 				switch {
 				case strings.EqualFold(fv.FieldName, "Status"):
 					statusName = fv.OptionName
 					statusOptionID = fv.OptionID
+					customFields["status"] = fv.OptionName
 				case strings.EqualFold(fv.FieldName, teamFieldName):
 					teamArea = fv.OptionName
+					customFields["team"] = fv.OptionName
 				case strings.EqualFold(fv.FieldName, "Priority"):
 					priority = fv.OptionName
+					customFields["priority"] = fv.OptionName
 				case strings.EqualFold(fv.FieldName, "Kind"):
 					kind = fv.OptionName
+					customFields["kind"] = fv.OptionName
 				case strings.EqualFold(fv.FieldName, "EpicStatus"):
 					epicStatus = fv.OptionName
 				case strings.EqualFold(fv.FieldName, "Outcome"):
 					outcome = fv.OptionName
 				}
 			case "text":
-				switch {
-				case strings.EqualFold(fv.FieldName, teamFieldName):
+				customFields[nk] = fv.Text
+				if strings.EqualFold(fv.FieldName, teamFieldName) {
 					teamArea = fv.Text
+					customFields["team"] = fv.Text
 				}
 			}
 		}
 
+		customFieldsJSON, _ := json.Marshal(customFields)
 		assigneesJSON, _ := json.Marshal(item.Content.Assignees)
 		labelsJSON, _ := json.Marshal(item.Content.Labels)
 		if item.Content.Assignees == nil {
@@ -247,6 +247,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 			Body:              item.Content.Body,
 			State:             item.Content.State,
 			SprintIterationID: sprintIterID,
+			SprintTitle:       sprintTitle,
 			Status:            statusName,
 			StatusOptionID:    statusOptionID,
 			TeamArea:          teamArea,
@@ -258,13 +259,13 @@ func runSync(cmd *cobra.Command, args []string) error {
 			EpicStatus:        epicStatus,
 			Outcome:           outcome,
 			ParentIssueNodeID: item.Content.ParentID,
+			CustomFields:      string(customFieldsJSON),
 		}); err != nil {
 			return fmt.Errorf("upserting item #%d: %w", item.Content.Number, err)
 		}
 		count++
 	}
 
-	// Update last_synced_at.
 	if err := db.SetMeta("last_synced_at", syncedAt); err != nil {
 		return err
 	}

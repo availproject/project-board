@@ -871,6 +871,19 @@ func (c *Client) FetchIssueTemplates(owner, repo string) (map[string][]byte, err
 	return result, nil
 }
 
+// ArchiveProjectItem archives a project item (removes it from active views without deleting the issue).
+func (c *Client) ArchiveProjectItem(projectID, itemID string) error {
+	const q = `mutation($projectId: ID!, $itemId: ID!) {
+  archiveProjectV2Item(input: { projectId: $projectId itemId: $itemId }) {
+    item { id }
+  }
+}`
+	return c.graphqlRequest(q, map[string]interface{}{
+		"projectId": projectID,
+		"itemId":    itemID,
+	}, &struct{}{})
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
